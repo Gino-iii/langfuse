@@ -113,6 +113,9 @@ export default function BlobStorageIntegrationSettings() {
               isEnrichedExportAvailable={
                 state.data?.isEnrichedExportAvailable ?? false
               }
+              isLegacyWriteModeAllowed={
+                state.data?.isLegacyWriteModeAllowed ?? true
+              }
             />
           </Card>
         </>

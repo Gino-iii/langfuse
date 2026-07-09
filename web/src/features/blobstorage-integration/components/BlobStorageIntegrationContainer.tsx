@@ -31,11 +31,13 @@ export const BlobStorageIntegrationContainer = ({
   projectId,
   isLoading,
   isEnrichedExportAvailable,
+  isLegacyWriteModeAllowed,
 }: {
   config: Partial<BlobStorageIntegration> | null;
   projectId: string;
   isLoading: boolean;
   isEnrichedExportAvailable: boolean;
+  isLegacyWriteModeAllowed: boolean;
 }) => {
   const capture = usePostHogClientCapture();
   const { isLangfuseCloud } = useLangfuseCloudRegion();
@@ -51,8 +53,14 @@ export const BlobStorageIntegrationContainer = ({
     config?.createdAt ? new Date(config.createdAt) : null,
     isLangfuseCloud,
   );
+  // events_only deployments no longer write the v3 traces/observations tables,
+  // so legacy sources must be forced to EVENTS regardless of Cloud/self-hosted
+  // (LFE-10148). The persisted legacy value still surfaces as a visible
+  // unavailable option with a blocked save (LFE-10296), never silently rewritten.
   const forceEventsExport =
-    isPostCutoffCloud || (eventsExportAvailable && !isLegacyExporter);
+    isPostCutoffCloud ||
+    !isLegacyWriteModeAllowed ||
+    (eventsExportAvailable && !isLegacyExporter);
   const availability = useMemo(
     () => ({ eventsExportAvailable, forceEventsExport }),
     [eventsExportAvailable, forceEventsExport],
