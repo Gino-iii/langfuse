@@ -20,6 +20,7 @@ import { useAccountSettingsPages } from "@/src/pages/account/settings";
 import { useQueryProjectOrOrganization } from "@/src/features/projects/hooks";
 import { api } from "@/src/utils/api";
 import { type NavigationItem } from "@/src/components/layouts/utilities/routes";
+import { useTranslation } from "@/src/features/prompt-platform/i18n";
 
 function MainNavigationGroup({
   navItems,
@@ -30,6 +31,9 @@ function MainNavigationGroup({
 }) {
   const router = useRouter();
   const capture = usePostHogClientCapture();
+  // 与侧边栏 (nav-main.tsx) 保持同一套导航翻译，避免同屏中英混排；
+  // keywords 同时保留英文原文，中英文搜索均可命中
+  const { t } = useTranslation("nav");
 
   return (
     <CommandGroup heading="Main Navigation">
@@ -37,7 +41,7 @@ function MainNavigationGroup({
         <CommandItem
           key={item.url}
           value={item.url}
-          keywords={[item.title]}
+          keywords={[item.title, t(item.title, { defaultValue: item.title })]}
           onSelect={() => {
             router.push(item.url);
             capture("cmd_k_menu:navigated", {
@@ -48,7 +52,7 @@ function MainNavigationGroup({
             onNavigate(item);
           }}
         >
-          {item.title}
+          {t(item.title, { defaultValue: item.title })}
         </CommandItem>
       ))}
     </CommandGroup>

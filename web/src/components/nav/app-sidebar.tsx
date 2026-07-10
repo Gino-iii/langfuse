@@ -27,6 +27,7 @@ import { SidebarNotifications } from "@/src/components/nav/sidebar-notifications
 import { type RouteGroup } from "@/src/components/layouts/routes";
 import { ExternalLink, Grid2X2 } from "lucide-react";
 import { useLangfuseCloudRegion } from "@/src/features/organizations/hooks";
+import { LanguageSwitcher } from "@/src/features/prompt-platform/i18n/LanguageSwitcher";
 
 type AppSidebarProps = {
   navItems: {
@@ -64,6 +65,7 @@ export function AppSidebar({
         <NavMain items={secondaryNavItems} />
       </SidebarContent>
       <SidebarFooter>
+        <LanguageSwitcher />
         <NavUser {...userNavProps} />
       </SidebarFooter>
       <SidebarRail />

@@ -80,6 +80,8 @@ import { useLangfuseCloudRegion } from "@/src/features/organizations/hooks";
 import { ScoreCacheProvider } from "@/src/features/scores/contexts/ScoreCacheContext";
 import { CorrectionCacheProvider } from "@/src/features/corrections/contexts/CorrectionCacheContext";
 import { V4_BETA_ENABLED_POSTHOG_PROPERTY } from "@/src/features/posthog-analytics/usePostHogClientCapture";
+// 提示词工程平台的 i18n 语言上下文（零依赖，见 features/prompt-platform/i18n）
+import { LanguageProvider } from "@/src/features/prompt-platform/i18n/LanguageProvider";
 
 // Check that PostHog is client-side (used to handle Next.js SSR) and that env vars are set
 if (
@@ -129,10 +131,11 @@ const MyApp: AppType<{ session: Session | null }> = ({
   }, []);
 
   return (
-    <QueryParamProvider
-      adapter={NextAdapterPages}
-      options={{ enableBatching: true }}
-    >
+    <LanguageProvider>
+      <QueryParamProvider
+        adapter={NextAdapterPages}
+        options={{ enableBatching: true }}
+      >
       <TooltipProvider>
         <CommandMenuProvider>
           <PostHogProvider client={posthog}>
@@ -168,7 +171,8 @@ const MyApp: AppType<{ session: Session | null }> = ({
           </PostHogProvider>
         </CommandMenuProvider>
       </TooltipProvider>
-    </QueryParamProvider>
+      </QueryParamProvider>
+    </LanguageProvider>
   );
 };
 

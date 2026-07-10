@@ -1,0 +1,4 @@
+# 保证在 Docker 镜像内执行的 shell 脚本使用 LF 行尾。
+# Windows 检出默认可能为 CRLF，会使脚本 shebang 变为 "#!/bin/sh\r"，
+# 导致容器启动报 "./web/entrypoint.sh: No such file or directory"。
+*.sh text eol=lf

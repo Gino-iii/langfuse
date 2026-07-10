@@ -116,3 +116,6 @@ web/test-results/*
 
 # Superset config
 .superset/
+
+# Local-only docker compose overrides (machine-specific port remaps etc.)
+docker-compose.override.yml

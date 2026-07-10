@@ -16,6 +16,8 @@ import { spendAlertRouter } from "@/src/ee/features/billing/server/spendAlertRou
 import { observationsRouter } from "@/src/server/api/routers/observations";
 import { sessionRouter } from "@/src/server/api/routers/sessions";
 import { promptRouter } from "@/src/features/prompts/server/routers/promptRouter";
+import { promptEnhancerRouter } from "@/src/features/prompt-enhancer/server/promptEnhancerRouter";
+import { promptCollectionRouter } from "@/src/features/prompt-collection/server/promptCollectionRouter";
 import { modelRouter } from "@/src/server/api/routers/models";
 import { evalRouter } from "@/src/features/evals/server/router";
 import { posthogIntegrationRouter } from "@/src/features/posthog-integration/posthog-integration-router";
@@ -94,6 +96,8 @@ export const appRouter = createTRPCRouter({
   spendAlerts: spendAlertRouter,
   observations: observationsRouter,
   prompts: promptRouter,
+  promptEnhancer: promptEnhancerRouter,
+  promptCollection: promptCollectionRouter,
   models: modelRouter,
   evals: evalRouter,
   defaultLlmModel: defaultEvalModelRouter,

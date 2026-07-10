@@ -154,6 +154,33 @@ export const ROUTES: Route[] = [
     group: RouteGroup.PromptManagement,
     section: RouteSection.Main,
   },
+  // 提示词增强
+  {
+    title: "Prompt Enhancer",
+    pathname: "/project/[projectId]/prompt-enhancer",
+    icon: Sparkle,
+    projectRbacScopes: ["prompts:CUD"],
+    group: RouteGroup.PromptManagement,
+    section: RouteSection.Main,
+  },
+  // 最佳实践
+  {
+    title: "Best Practices",
+    pathname: "/project/[projectId]/best-practices",
+    icon: Lightbulb,
+    projectRbacScopes: ["prompts:read"],
+    group: RouteGroup.PromptManagement,
+    section: RouteSection.Main,
+  },
+  // 提示词 A/B 测试
+  {
+    title: "Prompt A/B Test",
+    pathname: "/project/[projectId]/prompt-ab",
+    icon: Beaker,
+    projectRbacScopes: ["promptExperiments:CUD"],
+    group: RouteGroup.Evaluation,
+    section: RouteSection.Main,
+  },
   {
     title: "Scores",
     pathname: `/project/[projectId]/scores`,

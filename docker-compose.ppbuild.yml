@@ -1,0 +1,35 @@
+# 提示词工程平台 — 仅从源码重建 langfuse-web（含本平台改动），
+# worker 与基础设施沿用官方镜像，缩短构建时间。
+#
+# 用法（PowerShell / bash）：
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.ppbuild.yml up -d --build --wait
+#
+# 说明：给 web 单独打本地镜像名，避免覆盖官方 langfuse/langfuse:3 标签；
+# 并补一个 healthcheck，使 `--wait` 能正确等待 web 就绪。
+services:
+  langfuse-web:
+    image: langfuse-prompt-platform/web:local
+    environment:
+      # Next standalone 绑定 $HOSTNAME；基础 compose 未设置时 Docker 会置为容器 id，
+      # 导致容器内 healthcheck 探测 127.0.0.1:3000 失败。强制绑定所有网卡。
+      HOSTNAME: 0.0.0.0
+    build:
+      dockerfile: ./web/Dockerfile
+      context: .
+      args:
+        - NEXT_PUBLIC_LANGFUSE_CLOUD_REGION=${NEXT_PUBLIC_LANGFUSE_CLOUD_REGION:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1:3000/api/public/health",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+      start_interval: 3s
