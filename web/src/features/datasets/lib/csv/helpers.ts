@@ -15,6 +15,31 @@ import type {
 
 const MAX_PREVIEW_ROWS = 10;
 const PREVIEW_FILE_SIZE_BYTES = 1024 * 1024 * 2; // 2MB
+/** Decode CSV bytes: UTF-8 first, fall back to GB18030 for Windows ANSI (GBK) exports. */
+export function decodeCsvFileBytes(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    // not valid UTF-8, likely a Windows ANSI export; try GB18030 below
+  }
+  try {
+    return new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+}
+
+// FileReader instead of Blob#arrayBuffer: jsdom (client tests) does not
+// implement arrayBuffer() on Blob/File.
+export function readCsvFileText(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      resolve(decodeCsvFileBytes(new Uint8Array(reader.result as ArrayBuffer)));
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsArrayBuffer(file);
+  });
+}
 
 // Shared parser configuration
 const getParserConfig = (options: ParseOptions) => ({
@@ -112,16 +137,15 @@ export async function parseCsvClient(
       ? file.slice(0, PREVIEW_FILE_SIZE_BYTES)
       : file;
 
-    const reader = new FileReader();
-
-    reader.onload = async () => {
-      const parser = await createParser(options, resolve, reject, file.name);
-      parser.write(reader.result as string);
-      parser.end();
-    };
-
-    reader.onerror = () => reject(new Error("Failed to read file"));
-    reader.readAsText(fileToRead);
+    void readCsvFileText(fileToRead)
+      .then(async (text) => {
+        const parser = await createParser(options, resolve, reject, file.name);
+        parser.write(text);
+        parser.end();
+      })
+      .catch((error) =>
+        reject(error instanceof Error ? error : new Error("Failed to read file")),
+      );
   });
 }
 
