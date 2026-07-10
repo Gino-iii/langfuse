@@ -117,6 +117,23 @@ function adapterSupportsReasoning(adapter: LLMAdapter): boolean {
   return ADAPTERS_WITH_REASONING_SUPPORT.has(adapter);
 }
 
+/** OpenAI-compatible gateways (DeepSeek, LiteLLM, etc.) often reject json_schema. */
+function shouldUseFunctionCallingForStructuredOutput(params: {
+  adapter: LLMAdapter;
+  baseURL?: string | null;
+  supportsReasoning: boolean;
+}): boolean {
+  if (params.supportsReasoning) {
+    return true;
+  }
+
+  return (
+    params.adapter === LLMAdapter.OpenAI &&
+    !!params.baseURL &&
+    !/api\.openai\.com/i.test(params.baseURL)
+  );
+}
+
 const PROVIDERS_WITH_REQUIRED_USER_MESSAGE = [
   LLMAdapter.VertexAI,
   LLMAdapter.GoogleAIStudio,
@@ -740,7 +757,13 @@ export async function fetchLLMCompletion(
       // Thinking-capable adapters may produce reasoning blocks that corrupt JSON schema
       // parsing. Force function calling so the parser reads from tool_calls instead.
       const structuredOutputSchema = params.structuredOutputSchema;
-      const structuredOutputConfig = supportsReasoning
+      const structuredOutputConfig = shouldUseFunctionCallingForStructuredOutput(
+        {
+          adapter: modelParams.adapter,
+          baseURL,
+          supportsReasoning,
+        },
+      )
         ? { method: "functionCalling" as const }
         : undefined;
       const createStructuredOutputModel = () => {
