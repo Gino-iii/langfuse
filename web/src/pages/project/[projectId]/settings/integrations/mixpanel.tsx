@@ -34,9 +34,16 @@ import {
 } from "@/src/features/mixpanel-integration/types";
 import {
   AnalyticsIntegrationExportSource,
-  EXPORT_SOURCE_OPTIONS,
   isLegacyBlobExportAllowed,
 } from "@langfuse/shared";
+import { Alert, AlertDescription, AlertTitle } from "@/src/components/ui/alert";
+// Shared export-source availability machinery (pure helpers); same contract as
+// the blob-storage settings (LFE-10296 / LFE-10148).
+import {
+  getExportSourceOptions,
+  isExportSourceSelectable,
+  shouldHideExportSourceSelector,
+} from "@/src/features/blobstorage-integration/exportSource";
 import { useV4Beta } from "@/src/features/events/hooks/useV4Beta";
 import { useLangfuseCloudRegion } from "@/src/features/organizations/hooks";
 import { useQueryProject } from "@/src/features/projects/hooks";
@@ -47,7 +54,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Card } from "@/src/components/ui/card";
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useForm } from "react-hook-form";
 import { type z } from "zod";
 import { Info, ExternalLink } from "lucide-react";
@@ -70,7 +77,7 @@ export default function MixpanelIntegrationSettings() {
   const status =
     state.isLoading || !hasAccess
       ? undefined
-      : state.data?.enabled
+      : state.data?.config?.enabled
         ? "active"
         : "inactive";
 
@@ -114,20 +121,23 @@ export default function MixpanelIntegrationSettings() {
           <Card className="p-3">
             <MixpanelLogo className="text-foreground mb-4 w-20" />
             <MixpanelIntegrationSettingsForm
-              state={state.data}
+              state={state.data?.config ?? undefined}
               projectId={projectId}
               isLoading={state.isLoading}
+              isLegacyWriteModeAllowed={
+                state.data?.isLegacyWriteModeAllowed ?? true
+              }
             />
           </Card>
         </>
       )}
-      {state.data?.enabled && (
+      {state.data?.config?.enabled && (
         <>
           <Header title="Status" className="mt-8" />
           <p className="text-primary text-sm">
             Data synced until:{" "}
-            {state.data?.lastSyncAt
-              ? new Date(state.data.lastSyncAt).toLocaleString()
+            {state.data?.config?.lastSyncAt
+              ? new Date(state.data.config.lastSyncAt).toLocaleString()
               : "Never (pending)"}
           </p>
         </>
@@ -140,10 +150,12 @@ const MixpanelIntegrationSettingsForm = ({
   state,
   projectId,
   isLoading,
+  isLegacyWriteModeAllowed,
 }: {
-  state?: RouterOutput["mixpanelIntegration"]["get"];
+  state?: NonNullable<RouterOutput["mixpanelIntegration"]["get"]["config"]>;
   projectId: string;
   isLoading: boolean;
+  isLegacyWriteModeAllowed: boolean;
 }) => {
   const capture = usePostHogClientCapture();
   const { isBetaEnabled } = useV4Beta();
@@ -156,22 +168,69 @@ const MixpanelIntegrationSettingsForm = ({
   const isPostCutoffCloud =
     project?.createdAt != null &&
     !isLegacyBlobExportAllowed(new Date(project.createdAt), isLangfuseCloud);
-  const showExportSourceField = isBetaEnabled && !isPostCutoffCloud;
+  // events_only deployments no longer write the v3 traces/observations tables,
+  // so legacy sources are forced to EVENTS (LFE-10148). EVENTS itself is always
+  // accepted by this router, hence eventsExportAvailable: true. A persisted
+  // legacy value is never silently rewritten: it stays in the form, rendered as
+  // an unavailable option with the save blocked (mirrors blob storage,
+  // LFE-10296).
+  const availability = useMemo(
+    () => ({
+      eventsExportAvailable: true,
+      forceEventsExport: isPostCutoffCloud || !isLegacyWriteModeAllowed,
+    }),
+    [isPostCutoffCloud, isLegacyWriteModeAllowed],
+  );
+  const exportSourceOptions = getExportSourceOptions(
+    state?.exportSource ?? null,
+    availability,
+  );
+  // Existing gate: selector visible only for beta users pre-cutoff. LFE-10148
+  // addition: a persisted legacy source blocked by the events_only write mode
+  // forces the selector visible (even without beta) so the blocked-save alert
+  // has something to point at. shouldHideExportSourceSelector collapses the
+  // no-choice case (only EVENTS selectable, nothing stale persisted).
+  const persistedBlockedByWriteMode =
+    !isLegacyWriteModeAllowed &&
+    state?.exportSource != null &&
+    !isExportSourceSelectable(state.exportSource, availability);
+  const showExportSourceField =
+    ((isBetaEnabled && !isPostCutoffCloud) || persistedBlockedByWriteMode) &&
+    !shouldHideExportSourceSelector(exportSourceOptions);
+
+  // Block the save when the selected source is no longer selectable rather
+  // than silently rewriting it (LFE-10296 invariant).
+  const formSchema = useMemo(
+    () =>
+      mixpanelIntegrationFormSchema.superRefine((data, ctx) => {
+        if (!isExportSourceSelectable(data.exportSource, availability)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["exportSource"],
+            message:
+              "This export source is not available on this deployment. Select an available export source to save.",
+          });
+        }
+      }),
+    [availability],
+  );
+
+  const defaultExportSource = isPostCutoffCloud
+    ? AnalyticsIntegrationExportSource.EVENTS
+    : (state?.exportSource ??
+      (isBetaEnabled || !isLegacyWriteModeAllowed
+        ? AnalyticsIntegrationExportSource.EVENTS
+        : AnalyticsIntegrationExportSource.TRACES_OBSERVATIONS));
 
   const mixpanelForm = useForm({
-    resolver: zodResolver(mixpanelIntegrationFormSchema),
+    resolver: zodResolver(formSchema),
     defaultValues: {
       mixpanelRegion:
         (state?.mixpanelRegion as MixpanelRegion) ??
         MIXPANEL_REGIONS[0].subdomain,
       mixpanelProjectToken: state?.mixpanelProjectToken ?? "",
       enabled: state?.enabled ?? false,
-      exportSource: isPostCutoffCloud
-        ? AnalyticsIntegrationExportSource.EVENTS
-        : (state?.exportSource ??
-          (isBetaEnabled
-            ? AnalyticsIntegrationExportSource.EVENTS
-            : AnalyticsIntegrationExportSource.TRACES_OBSERVATIONS)),
+      exportSource: defaultExportSource,
     },
     disabled: isLoading,
   });
@@ -183,15 +242,15 @@ const MixpanelIntegrationSettingsForm = ({
         MIXPANEL_REGIONS[0].subdomain,
       mixpanelProjectToken: state?.mixpanelProjectToken ?? "",
       enabled: state?.enabled ?? false,
-      exportSource: isPostCutoffCloud
-        ? AnalyticsIntegrationExportSource.EVENTS
-        : (state?.exportSource ??
-          (isBetaEnabled
-            ? AnalyticsIntegrationExportSource.EVENTS
-            : AnalyticsIntegrationExportSource.TRACES_OBSERVATIONS)),
+      exportSource: defaultExportSource,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
+
+  const watchedExportSource = mixpanelForm.watch("exportSource");
+  const exportSourceUnavailable =
+    watchedExportSource != null &&
+    !isExportSourceSelectable(watchedExportSource, availability);
 
   const utils = api.useUtils();
   const mut = api.mixpanelIntegration.update.useMutation({
@@ -281,7 +340,7 @@ const MixpanelIntegrationSettingsForm = ({
                       side="bottom"
                       className="max-w-[350px] space-y-2 p-3"
                     >
-                      {EXPORT_SOURCE_OPTIONS.map((option) => (
+                      {exportSourceOptions.map((option) => (
                         <div key={option.value} className="space-y-0.5">
                           <div className="font-medium">{option.label}</div>
                           <div className="text-muted-foreground text-xs">
@@ -310,9 +369,15 @@ const MixpanelIntegrationSettingsForm = ({
                     </SelectTrigger>
                   </FormControl>
                   <SelectContent>
-                    {EXPORT_SOURCE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
+                    {exportSourceOptions.map((option) => (
+                      <SelectItem
+                        key={option.value}
+                        value={option.value}
+                        disabled={option.unavailable}
+                      >
+                        {option.unavailable
+                          ? `${option.label} (not available on this deployment)`
+                          : option.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -325,6 +390,17 @@ const MixpanelIntegrationSettingsForm = ({
               </FormItem>
             )}
           />
+        )}
+        {exportSourceUnavailable && (
+          <Alert variant="destructive">
+            <AlertTitle>Saved export source is no longer available</AlertTitle>
+            <AlertDescription>
+              This integration is configured to export legacy traces and
+              observations, which is not available on this deployment because it
+              no longer writes the legacy tables. Saving is blocked until you
+              select an available export source above.
+            </AlertDescription>
+          </Alert>
         )}
         <FormField
           control={mixpanelForm.control}

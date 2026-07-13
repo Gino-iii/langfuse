@@ -12,6 +12,7 @@ import { posthogIntegrationFormSchema } from "@/src/features/posthog-integration
 import { TRPCError } from "@trpc/server";
 import { env } from "@/src/env.mjs";
 import { validateWebhookURL } from "@langfuse/shared/src/server";
+import { isLegacyBlobExportWriteModeAllowed } from "@langfuse/shared";
 
 export const posthogIntegrationRouter = createTRPCRouter({
   get: protectedProjectProcedure
@@ -22,6 +23,12 @@ export const posthogIntegrationRouter = createTRPCRouter({
         projectId: input.projectId,
         scope: "integrations:CRUD",
       });
+      // Data-capability gate: false when the deployment runs events_only, so
+      // the form marks legacy sources unavailable (v3 tables no longer
+      // written). Mirrors blobStorageIntegration.get (LFE-10148).
+      const isLegacyWriteModeAllowed = isLegacyBlobExportWriteModeAllowed(
+        env.LANGFUSE_MIGRATION_V4_WRITE_MODE,
+      );
       try {
         const dbConfig = await ctx.prisma.posthogIntegration.findFirst({
           where: {
@@ -30,15 +37,18 @@ export const posthogIntegrationRouter = createTRPCRouter({
         });
 
         if (!dbConfig) {
-          return null;
+          return { config: null, isLegacyWriteModeAllowed };
         }
 
         const { encryptedPosthogApiKey, exportSource, ...config } = dbConfig;
 
         return {
-          ...config,
-          exportSource,
-          posthogApiKey: decrypt(encryptedPosthogApiKey),
+          config: {
+            ...config,
+            exportSource,
+            posthogApiKey: decrypt(encryptedPosthogApiKey),
+          },
+          isLegacyWriteModeAllowed,
         };
       } catch (e) {
         console.error("posthog integration get", e);

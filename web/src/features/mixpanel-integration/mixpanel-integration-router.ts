@@ -11,6 +11,7 @@ import { decrypt, encrypt } from "@langfuse/shared/encryption";
 import { mixpanelIntegrationFormSchema } from "@/src/features/mixpanel-integration/types";
 import { TRPCError } from "@trpc/server";
 import { env } from "@/src/env.mjs";
+import { isLegacyBlobExportWriteModeAllowed } from "@langfuse/shared";
 
 export const mixpanelIntegrationRouter = createTRPCRouter({
   get: protectedProjectProcedure
@@ -21,6 +22,12 @@ export const mixpanelIntegrationRouter = createTRPCRouter({
         projectId: input.projectId,
         scope: "integrations:CRUD",
       });
+      // Data-capability gate: false when the deployment runs events_only, so
+      // the form marks legacy sources unavailable (v3 tables no longer
+      // written). Mirrors blobStorageIntegration.get (LFE-10148).
+      const isLegacyWriteModeAllowed = isLegacyBlobExportWriteModeAllowed(
+        env.LANGFUSE_MIGRATION_V4_WRITE_MODE,
+      );
       try {
         const dbConfig = await ctx.prisma.mixpanelIntegration.findFirst({
           where: {
@@ -29,16 +36,19 @@ export const mixpanelIntegrationRouter = createTRPCRouter({
         });
 
         if (!dbConfig) {
-          return null;
+          return { config: null, isLegacyWriteModeAllowed };
         }
 
         const { encryptedMixpanelProjectToken, exportSource, ...config } =
           dbConfig;
 
         return {
-          ...config,
-          exportSource,
-          mixpanelProjectToken: decrypt(encryptedMixpanelProjectToken),
+          config: {
+            ...config,
+            exportSource,
+            mixpanelProjectToken: decrypt(encryptedMixpanelProjectToken),
+          },
+          isLegacyWriteModeAllowed,
         };
       } catch (e) {
         console.error("mixpanel integration get", e);

@@ -253,6 +253,51 @@ describe("getExportSourceOptions", () => {
   });
 });
 
+// The PostHog and Mixpanel settings pages construct this exact availability on
+// an events_only deployment (eventsExportAvailable is always true there — those
+// routers accept EVENTS unconditionally). These cases pin the wiring they rely
+// on (LFE-10148).
+describe("analytics settings (PostHog/Mixpanel) events_only wiring", () => {
+  const analyticsEventsOnly = {
+    eventsExportAvailable: true,
+    forceEventsExport: true,
+  };
+
+  it("collapses to a hidden selector when nothing legacy is persisted", () => {
+    for (const persisted of [
+      undefined,
+      AnalyticsIntegrationExportSource.EVENTS,
+    ])
+      expect(
+        shouldHideExportSourceSelector(
+          getExportSourceOptions(persisted, analyticsEventsOnly),
+        ),
+      ).toBe(true);
+  });
+
+  it("keeps a persisted legacy source visible as an unavailable option", () => {
+    const options = getExportSourceOptions(
+      AnalyticsIntegrationExportSource.TRACES_OBSERVATIONS_EVENTS,
+      analyticsEventsOnly,
+    );
+    expect(shouldHideExportSourceSelector(options)).toBe(false);
+    expect(
+      options.find(
+        (o) =>
+          o.value ===
+          AnalyticsIntegrationExportSource.TRACES_OBSERVATIONS_EVENTS,
+      )?.unavailable,
+    ).toBe(true);
+    // The blocked save keys on this predicate.
+    expect(
+      isExportSourceSelectable(
+        AnalyticsIntegrationExportSource.TRACES_OBSERVATIONS_EVENTS,
+        analyticsEventsOnly,
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("shouldHideExportSourceSelector", () => {
   it("hides the selector when there is exactly one selectable source", () => {
     // Post-cutoff Cloud project: EVENTS only.
