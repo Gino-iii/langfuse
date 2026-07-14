@@ -378,12 +378,16 @@ curl -s -u "pk-lf-prompt-platform-0001:sk-lf-prompt-platform-0001" \
 
 ## 6. 模块 5.4 · A/B 评估 + 自动打分（完整流程）
 
-> **目标**：**同一提示词的两个版本**跑**同一数据集**，并排对比输出，用 **LLM-as-judge** 自动打分，
-> 得到可决策的多维对比。
+> **目标**：**同一提示词的两个版本**跑**同一数据集**，用**分层评估体系**得出可决策的结论：
+>
+> 1. **代码护栏检查**（[6.6](#66-代码护栏检查脚本零-llm-成本)）——确定性规则拦硬伤，零 LLM 成本；
+> 2. **Pairwise 成对裁判**（[6.7](#67-pairwise-成对裁判与胜率结论主结论)）——**A/B 主结论**：胜率 + 显著性检验；
+> 3. **黄金集人工校准**（[6.8](#68-黄金集人工校准csv-三步)）——用 30–50 条人工判定校准裁判可信度；
+> 4. 四维绝对分（6.3/6.4 的 `ecom-*` 评估器）——**降级为参考**，便于按维度定位问题，不作为主结论。
 >
 > **前置**：目标 prompt 已有 **≥2 个版本**（否则无法选 A/B）；已配好默认评估模型（[2.1](#21-配置-llm-连接与默认评估模型增强器--ab--评分的共同前置)）。
 
-整体链路：**建数据集 → 发起 A/B（2 个 Run）→ 预置裁判模板 → 挂评估器回填打分 → compare 页读结论**。
+整体链路：**建数据集 → 发起 A/B（2 个 Run）→ 护栏检查（6.6）→ Pairwise 裁判出主结论（6.7）→（可选）绝对分定位维度问题（6.3–6.5）→ 定期黄金集校准（6.8）**。
 
 ### 6.1 准备数据集（含 input / expected output）
 
@@ -501,6 +505,105 @@ curl -s -u "$PK:$SK" "$BASE/api/public/v2/scores?limit=1&name=listing-quality"
 
 > **判读要点**：聚合分是该 run **全部 item 的均值**。某版本若有**空输出/失败**，裁判会打 0，会显著拉低该维度均值——
 > 这正是 A/B 要暴露的**稳健性差异**。（示例中 v1 有一条空输出被 `factual/brand-tone` 判 0，导致其质量/调性均值明显低于 v2。）
+>
+> **⚠️ 定位变更**：绝对分均值区分度低、易被单条异常拉偏，且裁判与生成共用默认模型存在自我偏好——
+> 因此**四维绝对分仅作为「按维度定位问题」的参考**；两版本孰优孰劣的**主结论请以 [6.7](#67-pairwise-成对裁判与胜率结论主结论) 的 pairwise 胜率为准**。
+
+### 6.6 代码护栏检查（脚本，零 LLM 成本）
+
+> **定位**：确定性规则拦「硬伤」——空输出、标题超长、五点缺失、违禁词、语言不符、关键词缺失。
+> **护栏通过率 ≠ 质量结论**：它回答"输出是否合规可用"，不回答"哪版更好"（后者看 6.7）。
+
+```powershell
+# run 名称在 6.2 启动后可从 compare 页或 API 查到（附录 B）
+node scripts/prompt-platform/ab-code-checks.mjs --dataset listing-ab-eval `
+  --run "AB-标题与五点描述-xxxx A v1" --run "AB-标题与五点描述-xxxx B v2 (production)"
+```
+
+写回的分数（重跑幂等覆盖，不会产生重复分数）：
+
+| 分数名                     | 挂载        | 含义                                        |
+| ----------------------- | --------- | ----------------------------------------- |
+| `code-nonempty`         | trace     | 输出非空（≥20 字符）0/1                           |
+| `code-title-length`     | trace     | 标题 ≤200 字符 0/1                            |
+| `code-bullet-count`     | trace     | 恰好 5 条要点 0/1                              |
+| `code-banned-words`     | trace     | 无违禁词（best seller / #1 / cure / FDA / guarantee / free shipping 等）0/1，命中词在 comment |
+| `code-language`         | trace     | 输出语言与需求一致 0/1（EN/DE/FR 停用词比例；JA 假名占比）     |
+| `code-keyword-coverage` | trace     | 需求关键词覆盖比例 0–1（比例分，不计入通过率）                 |
+| `code-pass-rate`        | run       | 该 run 全部二元检查的通过率                          |
+
+**预期结果**：控制台输出每 run 各项通过率与未通过明细；compare 页每格出现 `code-*` 分数。
+
+### 6.7 Pairwise 成对裁判与胜率结论（主结论）
+
+> **原理**：逐条把 A/B 两版输出**成对**交给裁判模型问"哪个更好"，**双向判定**（互换位置各问一次，
+> 两次一致才计胜负，不一致记平）消除位置偏差；空输出一侧自动判负。最终输出
+> **wins / losses / ties / n + 双侧符号检验 p 值**——这比"比均值"灵敏得多，是 A/B 的主结论。
+
+**第一步 · 配置裁判模型**（必须与生成模型**不同**，避免"自我偏好"——这正是旧方案不准的原因之一）：
+
+```powershell
+$env:JUDGE_BASE_URL = "https://<你的网关>/v1"   # OpenAI 兼容
+$env:JUDGE_API_KEY  = "sk-..."
+$env:JUDGE_MODEL    = "deepseek-reasoner"        # 与生成用的模型分开
+```
+
+> **⚠️ 数据外传提醒**：样本输入、双方输出、评分要点会发送到 `JUDGE_BASE_URL`。
+> 请仅使用公司可信网关；脚本**不会**静默回退到其他模型配置，未设置这三个变量会直接报错。
+
+**第二步 · 运行**：
+
+```powershell
+node scripts/prompt-platform/ab-pairwise-judge.mjs --dataset listing-ab-eval `
+  --run-a "AB-xxx A v1" --run-b "AB-xxx B v2 (production)"
+```
+
+脚本会先校验两个 run 的样本集合完全一致（不一致会列出差异并退出——
+常见原因是选了数据集扩容前的旧 run，重新发起 A/B 即可）。
+
+**结果判读**：
+
+| 输出                        | 含义                                        |
+| ------------------------- | ----------------------------------------- |
+| `wins / losses / ties / n` | A 胜 / B 胜 / 平局 / 有效对比数                    |
+| 胜率                        | 平局各计 0.5；同时写入 run 级分数 `pairwise-win-rate` |
+| `p`（双侧符号检验）              | `p<0.05` 且胜负合计 ≥10 → 差异显著，可下结论            |
+| 胜负合计 <10                  | 样本不足，先扩数据集或减少平局，不要下结论                     |
+
+compare 页每格会出现 `pairwise-win` 分数（1 胜 / 0.5 平 / 0 负，💬 内含双向裁判理由）。
+
+### 6.8 黄金集人工校准（CSV 三步）
+
+> **为什么需要**：LLM 裁判的分数是否代表运营眼中的好文案，是**未经验证的假设**。
+> 用 30–50 条人工判定校准一次，一致率达标后裁判才可放量使用。**这是整个评估体系可信度的来源。**
+
+**① 导出**（候选顺序已随机化，标注者看不出哪个是 A/B，避免先入为主）：
+
+```powershell
+node scripts/prompt-platform/golden-set.mjs export --dataset listing-ab-eval `
+  --run-a "AB-xxx A v1" --run-b "AB-xxx B v2 (production)" --out golden.csv
+```
+
+**② 运营填写**：Excel 直接打开 `golden.csv`（UTF-8 BOM 不乱码），**只填「人工判定(1/2/平)」列**
+（候选1更好填 `1`，候选2更好填 `2`，难分高下填 `平`）；下划线开头的机器列请勿改动；保存时保持 CSV 格式。
+
+**③ 导入并计算一致率**：
+
+```powershell
+node scripts/prompt-platform/golden-set.mjs import golden.csv
+node scripts/prompt-platform/golden-set.mjs agreement --dataset listing-ab-eval `
+  --run-a "AB-xxx A v1" --run-b "AB-xxx B v2 (production)"
+```
+
+> 分数经异步管道入库（ingestion → ClickHouse），**import 后约等 1 分钟再跑 agreement**；
+> 过早运行会提示"查到人工分 0 条"。
+
+**结果判读**：
+
+- **一致率 ≥80%**（参考 Cohen's kappa ≥0.6）→ 裁判可信，此后同类任务可直接采用 pairwise 结论，人工只需抽检；
+- **一致率 <80%** → 输出中列出的**分歧样本**就是改进素材：把它们连同人工判定作为 few-shot 锚点补进
+  裁判提示词（`ab-pairwise-judge.mjs` 的 `JUDGE_SYSTEM`），重跑 6.7 与本节直到达标。
+- 校准是**定期动作**：数据集大改版、更换裁判模型、业务标准变化时各做一次。
 
 ---
 
@@ -510,8 +613,12 @@ curl -s -u "$PK:$SK" "$BASE/api/public/v2/scores?limit=1&name=listing-quality"
 
 - **评分（Scores）**：侧栏 **评分** 查看所有分数明细；也可
 `GET /api/public/v2/scores?name=<scoreName>` 批量导出（含 `value` 与 `comment` 裁判理由）。
-- **人工标注（Human Annotation）**：需要人工复核时，用标注队列对 run/trace 打人工分，与自动分并存对比。
+- **人工标注（Human Annotation）**：成对偏好标注用 [6.8](#68-黄金集人工校准csv-三步) 的 CSV 流程；
+单条输出的绝对分抽检也可用平台原生标注队列，与自动分并存对比。
 - **仪表盘（Dashboards）**：可按分数/延迟/成本搭建趋势看板做长期监控。
+- **真实业务指标回灌（长期方向）**：Listing 上线后的 CTR/CVR（亚马逊 Manage Your Experiments 或运营回填）
+可经 `POST /api/public/scores` 以 `datasetRunId` 挂到对应 run（如 `{"name":"online-ctr","datasetRunId":"<runId>","value":0.042,"dataType":"NUMERIC"}`），
+用真实转化数据定期校准离线裁判。该链路是周级的，只做定期校准，不作为日常 A/B 门槛。
 
 ---
 
@@ -526,9 +633,10 @@ curl -s -u "$PK:$SK" "$BASE/api/public/v2/scores?limit=1&name=listing-quality"
 3. [ ] `2.2` 灌种子（或 `3.1` 自建模板），确保目标 prompt 有 **≥2 个版本**。
 4. [ ] `6.1` 建数据集，`input` 键与 prompt 变量一一对应，加若干条。
 5. [ ] `6.2` A/B 评估页选 prompt + 版本 A/B + 数据集 → 启动；worker 日志确认两个 run `completed`。
-6. [ ] `6.3` 一键预置 4 个裁判模板（`ecom-*`）。
-7. [ ] `6.4` 逐维度建评估器（target=Dataset，映射 `input→Dataset item/Input`、`output→Trace/Output`，timeScope 含 Existing，Score name 用简名）。
-8. [ ] `6.5` compare 页 Outputs 看逐条分数，Charts 加 Scores 看聚合对比，得出版本结论。
+6. [ ] `6.6` 跑代码护栏检查脚本，确认两版本无空输出/违禁词等硬伤。
+7. [ ] `6.7` 配置 `JUDGE_*`（与生成模型不同）→ 跑 pairwise 裁判 → 读 wins/losses/ties/n/p，**得出主结论**。
+8. [ ] `6.8` 导出黄金集 CSV → 运营填 30–50 条人工判定 → 导入 → 一致率 ≥80% 则裁判可信。
+9. [ ]（可选）`6.3`–`6.5` 预置 `ecom-*` 模板并挂评估器，用四维绝对分定位具体维度问题。
 
 ---
 
@@ -548,6 +656,11 @@ curl -s -u "$PK:$SK" "$BASE/api/public/v2/scores?limit=1&name=listing-quality"
 | 导航注册         | `web/src/components/layouts/routes.tsx`                                                  |
 | tRPC 路由注册    | `web/src/server/api/root.ts`                                                             |
 | 种子脚本         | `scripts/prompt-platform/seed.mjs`                                                       |
+| A/B 评估数据集种子  | `scripts/prompt-platform/seed-listing-ab-eval.mjs`（~40 条分层样本，重建 item 并清理旧 run）          |
+| 评估脚本共享库      | `scripts/prompt-platform/lib.mjs`                                                        |
+| 代码护栏检查（6.6）  | `scripts/prompt-platform/ab-code-checks.mjs`                                             |
+| Pairwise 裁判（6.7） | `scripts/prompt-platform/ab-pairwise-judge.mjs`                                          |
+| 黄金集校准（6.8）   | `scripts/prompt-platform/golden-set.mjs`                                                 |
 | 容器构建覆盖       | `docker-compose.ppbuild.yml`                                                             |
 | 容器环境文件       | `.env.docker`                                                                            |
 | 规划/背景文档      | `docs/prompt-platform.md`                                                                |
@@ -574,5 +687,18 @@ curl -s "${AUTH[@]}" "$BASE/api/public/datasets/listing-ab-eval/runs?limit=20"
 
 # 导出某维度分数（含 value 与裁判理由 comment）
 curl -s "${AUTH[@]}" "$BASE/api/public/v2/scores?name=listing-quality&limit=50"
+
+# v2 scores 精确过滤（按 trace / dataset run / 分数 id）
+curl -s "${AUTH[@]}" "$BASE/api/public/v2/scores?traceId=<traceId>&limit=50"
+curl -s "${AUTH[@]}" "$BASE/api/public/v2/scores?datasetRunId=<runId>&limit=50"
+
+# 手工写一条分数（自定义 id 保证幂等；traceId/datasetRunId 三选一互斥）
+curl -s "${AUTH[@]}" -X POST "$BASE/api/public/scores" -H "content-type: application/json" \
+  -d '{"id":"my-score_<traceId>","name":"my-score","traceId":"<traceId>","value":1,"dataType":"NUMERIC"}'
+
+# 查某 run 的 item 关联（datasetRunItems 只含 id 关联，样本内容需再查 dataset-items）
+RUN=$(node -e "process.stdout.write(encodeURIComponent('AB-xxx A v1'))")
+curl -s "${AUTH[@]}" "$BASE/api/public/datasets/listing-ab-eval/runs/$RUN"
+curl -s "${AUTH[@]}" "$BASE/api/public/dataset-items?datasetName=listing-ab-eval&limit=100"
 ```
 

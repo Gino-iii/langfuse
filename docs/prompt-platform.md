@@ -72,6 +72,15 @@ Next.js 16（**Pages Router**）/ React 19 / tRPC v11 / Prisma 6（Postgres）/ 
 - 轻量"**Prompt A/B 评估**"启动器（可放在 `prompt-enhancer` 或新建 `prompt-experiment` feature）：选定同名 Prompt 的多个版本/label + 一个 Dataset → 分别创建 DatasetRun → **深链到现有 compare 页**。执行复用 playground 的 [chatCompletionHandler.ts](web/src/features/playground/server/chatCompletionHandler.ts) 路径。
 - **种子评审模板**：内置跨境电商向 LLM-as-judge（如 `listing质量`、`品牌调性合规`、`平台政策合规`、`事实一致性`）。
 
+**新增（分层评估体系，脚本层）**：初版"四维绝对分比均值"实测区分度低（样本少、绝对分聚集、生成与裁判同模型自我偏好、裁判未经人工校准），升级为四层体系，主结论改由 pairwise 胜率给出：
+
+1. **代码护栏检查** [ab-code-checks.mjs](../scripts/prompt-platform/ab-code-checks.mjs)：确定性规则（空输出/标题≤200/五点=5/违禁词/语言/关键词覆盖）经 Scores API 写 trace 级 `code-*` 分与 run 级 `code-pass-rate`；零 LLM 成本，定位为合规护栏，不与质量结论混算。
+2. **Pairwise 成对裁判** [ab-pairwise-judge.mjs](../scripts/prompt-platform/ab-pairwise-judge.mjs)：双向判定消位置偏差、`JUDGE_*` 独立网关避免自我偏好、输出 wins/losses/ties/n + 双侧符号检验 p 值；写 `pairwise-win`/`pairwise-win-rate`。**这是 A/B 主结论。**
+3. **黄金集人工校准** [golden-set.mjs](../scripts/prompt-platform/golden-set.mjs)：CSV 导出（候选顺序随机化）→ 运营 Excel 填偏好 → 导入写 `human-win` → 输出裁判-人工一致率 + Cohen's kappa；≥80% 裁判方可放量。
+4. **数据集分层扩充** [seed-listing-ab-eval.mjs](../scripts/prompt-platform/seed-listing-ab-eval.mjs)：5 → ~40 条（8 品类 × 5 站点 × 4 语言 + 10 类边缘样本），expectedOutput 写成裁判 rubric；重建时清理旧 run 防对齐污染。长期数据来源=生产 trace 回灌 + bad case 回归集，而非一次性造数。
+
+共享库 [lib.mjs](../scripts/prompt-platform/lib.mjs)（run/item/trace/score 读写、run 对齐校验、CSV/GB18030）。所有分数用确定性 id（幂等重跑）；读取走 `GET /api/public/v2/scores`。操作步骤见操作手册 6.6–6.8。
+
 ### 5.5 Industry Prompt Collection — 行业最佳实践沉淀（**净新增，轻量**）
 新建 feature：`web/src/features/prompt-collection/`
 - **"沉淀为最佳实践"动作**：给某 Prompt 版本打 `best-practice` tag（并可归档到 `best-practice/<场景>` 文件夹），复用 `duplicatePrompt` / `updateTags` / `createPrompt`。
