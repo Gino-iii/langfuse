@@ -16,7 +16,7 @@ import { api } from "@/src/utils/api";
 
 /** headerProps are shared by all of the ListMonitorPage headers */
 const headerProps = {
-  title: "Zonitors",
+  title: "Zonitor",
   help: {
     description:
       "Monitors notify your team and automated workflows of sudden cost spikes, quality drops, latency changes, and other important changes on the system.",
