@@ -2,7 +2,7 @@ import type { FilterCondition } from "../../../types";
 import { eventsTableCols } from "../../../eventsTable";
 import type { TracingSearchType } from "../../../interfaces/search";
 import { eventsTableUiColumnDefinitions } from "../../tableMappings/mapEventsTable";
-import { FilterList } from "./clickhouse-filter";
+import { FilterList, filtersRequireEventsFull } from "./clickhouse-filter";
 import { EventsQueryBuilder } from "./event-query-builder";
 import { createFilterFromFilterState } from "./factory";
 import { clickhouseSearchCondition } from "./search";
@@ -97,7 +97,10 @@ export const buildEventsStreamQuery = ({
   });
 
   const eventsQuery = configureQuery(new EventsQueryBuilder({ projectId }))
-    .when(search.requiresEventsFull, (builder) => builder.forceFullTable())
+    .when(
+      search.requiresEventsFull || filtersRequireEventsFull(eventsFilter),
+      (builder) => builder.forceFullTable(),
+    )
     .where(eventsFilter.apply())
     .where(search)
     .whereRaw("e.is_deleted = 0")

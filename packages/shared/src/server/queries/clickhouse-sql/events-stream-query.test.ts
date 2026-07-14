@@ -80,6 +80,36 @@ describe("buildEventsStreamQuery", () => {
     expect(params).toEqual({ projectId, limit: 7 });
   });
 
+  it("reads events_full when a metadata filter is present", () => {
+    const { query } = buildEventsStreamQuery({
+      projectId,
+      filter: [
+        {
+          column: "metadata",
+          key: "payload",
+          operator: "contains",
+          value: "needle",
+          type: "stringObject",
+        },
+      ],
+      rowLimit: 7,
+      configureQuery: (builder) => builder.selectFieldSet("eval"),
+    });
+
+    expect(normalizeSql(query)).toContain("FROM events_full e");
+  });
+
+  it("reads events_core when neither search nor filters need full I/O", () => {
+    const { query } = buildEventsStreamQuery({
+      projectId,
+      filter: [nativeFilter],
+      rowLimit: 7,
+      configureQuery: (builder) => builder.selectFieldSet("eval"),
+    });
+
+    expect(normalizeSql(query)).toContain("FROM events_core e");
+  });
+
   it("keeps score filters out of the legacy stream selection", () => {
     const { query, params, eventOnlyFilters } = buildEventsStreamQuery({
       projectId,
